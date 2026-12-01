@@ -38,7 +38,8 @@ test('only enabled automatic approval admits queued items, retaining ordering, e
   const sql = h.query.mock.calls[2][0].replace(/\s+/g, ' ');
   expect(sql).toContain("status = 'approved' or (status = 'queued' and exists (");
   expect(sql).toContain("from public.bot_settings where sid = $1 and settings->'drawingDonation'->>'enabled' = 'true' and settings->'drawingDonation'->>'approvalMode' = 'auto'");
-  expect(sql).toContain('and point_refunded is not true and created_at >= $2::timestamptz and not exists (select 1 from existing) order by position asc, created_at asc');
+  expect(sql).toContain("and (point_refunded is not true or ( status = 'approved' and cost = 0 and point_deductions = '[]'::jsonb and metrics->>'replayedFromLogId' <> '' and metrics->>'originalDrawingId' <> '' ))");
+  expect(sql).toContain('and created_at >= $2::timestamptz and not exists (select 1 from existing) order by position asc, created_at asc');
   expect(sql).toContain("where sid = $1 and status = 'playing'");
   expect(sql).toContain('approved_at = coalesce(approved_at, now())');
 });

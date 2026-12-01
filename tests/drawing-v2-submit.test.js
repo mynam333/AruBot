@@ -193,7 +193,7 @@ describe('V2 drawing acceptance without production services', () => {
 
   test.each(['png', 'webp'])('free replay of %s always saves WebP and only converts legacy PNG', async (format) => {
     const h = harness(), res = h.response(); await h.submit(h.request, res);
-    const source = { ...res.json.mock.calls[0][0].item, strokes: h.document.strokes };
+    const source = { ...res.json.mock.calls[0][0].item, strokes: h.document.strokes, pointRefunded: true };
     if (format === 'png') { source.metrics.original = { hash: h.originalHash }; source.previewObjectKey = 'local:legacy.png'; }
     const upload = jest.fn(async (key) => `local:${key}`);
     const optimize = jest.fn().mockResolvedValue(h.storage);
@@ -206,12 +206,25 @@ describe('V2 drawing acceptance without production services', () => {
       notifyDrawingSubscribers: jest.fn().mockResolvedValue(true), notifyDrawingAdminSubscribers: jest.fn().mockResolvedValue(true),
     });
     const replay = await replayDrawingDonationLog('user:streamer', 'streamer', { id: 'log-1' });
-    expect(replay.ok).toBe(true); expect(replay.item.cost).toBe(0);
+    expect(replay.ok).toBe(true);
+    expect(replay.item).toMatchObject({ status: 'approved', cost: 0, pointRefunded: false, pointDeductions: [] });
+    expect(source.pointRefunded).toBe(true);
     expect(replay.item.previewObjectKey).toMatch(/\.webp$/);
     expect(upload.mock.calls[1].slice(1)).toEqual([h.storedBuffer, 'image/webp']);
     expect(replay.item.metrics.original).toEqual(h.storage.original);
     expect(optimize).toHaveBeenCalledTimes(format === 'png' ? 1 : 0);
     if (format === 'png') expect(source.metrics.original).toEqual({ hash: h.originalHash });
+  });
+
+  test('a failed replay insert does not announce or acknowledge a memory-only drawing', async () => {
+    const notify = jest.fn(), log = jest.fn();
+    const { replayDrawingDonationLog } = loadServerFunctions(['replayDrawingDonationLog'], {
+      crypto, getEventLogMetadata: () => ({ drawingId: 'source' }), getDrawingDonationItem: async () => ({ id: 'source' }),
+      insertDrawingDonationItem: async () => { throw new Error('insert failed'); },
+      recordBotEventLogSafe: log, notifyDrawingSubscribers: notify, notifyDrawingAdminSubscribers: notify,
+    });
+    await expect(replayDrawingDonationLog('user:streamer', 'streamer', { id: 'log-1' })).rejects.toThrow('insert failed');
+    expect(log).not.toHaveBeenCalled(); expect(notify).not.toHaveBeenCalled();
   });
 
   test('price changes and another viewer upload cannot reach charging', async () => {

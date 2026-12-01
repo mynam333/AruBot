@@ -3142,7 +3142,11 @@ export async function getCurrentDrawingDonationItem(sid, { knownItemId, includeS
                       and settings->'drawingDonation'->>'enabled' = 'true'
                       and settings->'drawingDonation'->>'approvalMode' = 'auto'
                  )))
-                 and point_refunded is not true
+                 -- Older event-log copies were marked refunded despite having no charge.
+                 and (point_refunded is not true or (
+                   status = 'approved' and cost = 0 and point_deductions = '[]'::jsonb
+                   and metrics->>'replayedFromLogId' <> '' and metrics->>'originalDrawingId' <> ''
+                 ))
                  and created_at >= $2::timestamptz
                  and not exists (select 1 from existing)
                order by position asc, created_at asc

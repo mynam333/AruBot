@@ -23190,7 +23190,7 @@ async function replayDrawingDonationLog(sid, ownerUserId, log) {
   const metadata = getEventLogMetadata(log);
   const drawingId = String(metadata.drawingId || metadata.drawing_id || '').trim();
   if (!drawingId) return { ok: false, error: 'drawing_replay_metadata_missing' };
-  const source = await getDrawingDonationItem(sid, drawingId, { includeStrokes: true }).catch(() => null);
+  const source = await getDrawingDonationItem(sid, drawingId, { includeStrokes: true });
   if (!source) return { ok: false, error: 'drawing_source_not_found' };
   const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   const item = {
@@ -23201,7 +23201,7 @@ async function replayDrawingDonationLog(sid, ownerUserId, log) {
     status: 'approved',
     cost: 0,
     pointDeductions: [],
-    pointRefunded: true,
+    pointRefunded: false,
     metrics: { ...(source.metrics || {}), replayedFromLogId: log.id, originalDrawingId: drawingId },
     createdAt: new Date().toISOString(),
     approvedAt: new Date().toISOString(),
@@ -23222,14 +23222,8 @@ async function replayDrawingDonationLog(sid, ownerUserId, log) {
     if (!item.strokeObjectKey || !item.previewObjectKey) throw new Error('drawing_storage_unavailable');
     item.strokes = [];
   }
-  let savedItem = item;
-  try {
-    savedItem = await insertDrawingDonationItem(item);
-  } catch (error) {
-    console.warn('[Drawing Donation] replay DB insert failed; using memory fallback:', error?.message || error);
-    if (source.canvas?.document?.version === 2) item.strokes = source.strokes;
-    getDrawingQueue(sid).push(item);
-  }
+  // Overlays consume the persisted queue, not process-local items.
+  const savedItem = await insertDrawingDonationItem(item);
   await recordBotEventLogSafe(sid, {
     category: 'drawing_donation',
     eventType: 'drawing_donation_replay',
