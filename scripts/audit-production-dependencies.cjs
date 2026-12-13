@@ -25,8 +25,6 @@ const EXPECTED_ADVISORY_METADATA = Object.freeze({
   1100540: { name: 'socket.io-parser', severity: 'moderate', range: '<3.3.4' },
   1107224: { name: 'parseuri', severity: 'moderate', range: '<2.0.0' },
   1115156: { name: 'socket.io-parser', severity: 'high', range: '<3.3.5' },
-  1118731: { name: 'ws', severity: 'high', range: '>=2.1.0 <5.2.4' },
-  1123262: { name: 'ws', severity: 'high', range: '>=1.1.0 <5.2.5' },
   1130711: { name: 'socket.io-parser', severity: 'high', range: '<3.3.6' },
   1095088: { name: 'xmlhttprequest-ssl', severity: 'critical', range: '<1.6.2' },
   1095090: { name: 'xmlhttprequest-ssl', severity: 'critical', range: '<1.6.1' },
@@ -34,7 +32,7 @@ const EXPECTED_ADVISORY_METADATA = Object.freeze({
 
 const KNOWN_EXCEPTION = Object.freeze({
   'socket.io-client': {
-    severity: 'high',
+    severity: 'moderate',
     range: '1.0.0-pre - 4.4.1',
     fixAvailable: EXPECTED_SOCKET_IO_FIX,
     advisories: [],
@@ -44,10 +42,10 @@ const KNOWN_EXCEPTION = Object.freeze({
   },
   'engine.io-client': {
     severity: 'critical',
-    range: '0.7.0 || 0.7.8 - 0.7.9 || 1.0.2 - 6.1.1',
+    range: '1.0.2 - 6.1.1',
     fixAvailable: EXPECTED_SOCKET_IO_FIX,
     advisories: [],
-    causes: ['parseuri', 'ws', 'xmlhttprequest-ssl'],
+    causes: ['parseuri', 'xmlhttprequest-ssl'],
     effects: ['socket.io-client'],
     nodes: ['node_modules/engine.io-client'],
   },
@@ -69,15 +67,6 @@ const KNOWN_EXCEPTION = Object.freeze({
     effects: ['socket.io-client'],
     nodes: ['node_modules/socket.io-parser'],
   },
-  ws: {
-    severity: 'high',
-    range: '1.1.0 - 5.2.4',
-    fixAvailable: EXPECTED_SOCKET_IO_FIX,
-    advisories: [1118731, 1123262],
-    causes: [],
-    effects: ['engine.io-client'],
-    nodes: ['node_modules/engine.io-client/node_modules/ws'],
-  },
   'xmlhttprequest-ssl': {
     severity: 'critical',
     range: '<=1.6.1',
@@ -95,7 +84,6 @@ const EXPECTED_LOCKED_CHAIN = Object.freeze({
   'node_modules/parseuri': '0.0.5',
   'node_modules/socket.io-parser': '3.1.3',
   'node_modules/xmlhttprequest-ssl': '1.5.5',
-  'node_modules/engine.io-client/node_modules/ws': '3.3.3',
 });
 
 const EXPECTED_LOCKED_PROVENANCE = Object.freeze({
@@ -118,10 +106,6 @@ const EXPECTED_LOCKED_PROVENANCE = Object.freeze({
   'node_modules/xmlhttprequest-ssl': {
     resolved: 'https://registry.npmjs.org/xmlhttprequest-ssl/-/xmlhttprequest-ssl-1.5.5.tgz',
     integrity: 'sha512-/bFPLUgJrfGUL10AIv4Y7/CUt6so9CLtB/oFxQSHseSDNNCdC6vwwKEqwLN6wNPBg9YWXAiMu8jkf6RPRS/75Q==',
-  },
-  'node_modules/engine.io-client/node_modules/ws': {
-    resolved: 'https://registry.npmjs.org/ws/-/ws-3.3.3.tgz',
-    integrity: 'sha512-nnWLa/NwZSt4KQJu51MYlCcSQ5g7INpOrOMt4XV8j4dqTXdmlUmSHQ8/oLC069ckre0fRsgfvsKwbTdtKLCDkA==',
   },
 });
 
@@ -167,13 +151,6 @@ const EXPECTED_LOCKED_EDGES = Object.freeze([
     dependency: 'parseuri',
     spec: '0.0.5',
     child: 'node_modules/parseuri',
-  },
-  {
-    parent: 'node_modules/engine.io-client',
-    section: 'dependencies',
-    dependency: 'ws',
-    spec: '~3.3.1',
-    child: 'node_modules/engine.io-client/node_modules/ws',
   },
   {
     parent: 'node_modules/engine.io-client',
@@ -265,6 +242,14 @@ function verifyPinnedSocketIoException(packageJson, packageLock) {
   const rootDeclared = lockPackages['']?.dependencies?.['socket.io-client'];
   if (rootDeclared !== PINNED_SOCKET_IO_CLIENT_VERSION) {
     throw new Error(`package-lock root must pin socket.io-client to ${PINNED_SOCKET_IO_CLIENT_VERSION}; found ${rootDeclared || 'missing'}`);
+  }
+
+  // The legacy transport must resolve the patched root client, never its old private ws.
+  if (packageJson.overrides?.['engine.io-client@3.1.6']?.ws !== '$ws'
+    || resolveLockedDependencyPath(lockPackages, 'node_modules/engine.io-client', 'ws') !== 'node_modules/ws'
+    || lockPackages['node_modules/ws'].version !== packageJson.dependencies.ws
+    || !require('semver').satisfies(packageJson.dependencies.ws, '>=8.23.0 <9')) {
+    throw new Error('CHZZK transport must share the patched root ws dependency');
   }
 
   for (const [packagePath, expectedVersion] of Object.entries(EXPECTED_LOCKED_CHAIN)) {

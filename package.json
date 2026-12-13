@@ -111,7 +111,7 @@
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.6.0",
     "three": "0.186.1",
-    "ws": "8.21.1",
+    "ws": "8.23.2",
     "youtube-chat": "^2.2.0"
   },
   "devDependencies": {
@@ -139,6 +139,9 @@
     "typescript-eslint": "^8.62.1"
   },
   "overrides": {
+    "engine.io-client@3.1.6": {
+      "ws": "$ws"
+    },
     "postcss": "$postcss",
     "sharp": "$sharp",
     "source-map-js": "1.2.2"

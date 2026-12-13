@@ -49,7 +49,7 @@ function knownAuditReport() {
     vulnerabilities: {
       'socket.io-client': {
         name: 'socket.io-client',
-        severity: 'high',
+        severity: 'moderate',
         range: '1.0.0-pre - 4.4.1',
         fixAvailable: { ...expectedFix },
         via: ['engine.io-client', 'parseuri', 'socket.io-parser'],
@@ -59,9 +59,9 @@ function knownAuditReport() {
       'engine.io-client': {
         name: 'engine.io-client',
         severity: 'critical',
-        range: '0.7.0 || 0.7.8 - 0.7.9 || 1.0.2 - 6.1.1',
+        range: '1.0.2 - 6.1.1',
         fixAvailable: { ...expectedFix },
-        via: ['parseuri', 'ws', 'xmlhttprequest-ssl'],
+        via: ['parseuri', 'xmlhttprequest-ssl'],
         effects: ['socket.io-client'],
         nodes: ['node_modules/engine.io-client'],
       },
@@ -83,15 +83,6 @@ function knownAuditReport() {
           .map((source) => advisory(source, 'socket.io-parser')),
         effects: ['socket.io-client'],
         nodes: ['node_modules/socket.io-parser'],
-      },
-      ws: {
-        name: 'ws',
-        severity: 'high',
-        range: '1.1.0 - 5.2.4',
-        fixAvailable: { ...expectedFix },
-        via: [1118731, 1123262].map((source) => advisory(source, 'ws')),
-        effects: ['engine.io-client'],
-        nodes: ['node_modules/engine.io-client/node_modules/ws'],
       },
       'xmlhttprequest-ssl': {
         name: 'xmlhttprequest-ssl',
@@ -156,15 +147,6 @@ function knownBulkResponse() {
       id,
       severity,
       title: `reviewed socket.io-parser advisory ${id}`,
-      vulnerable_versions: vulnerableVersions,
-    })),
-    ws: [
-      [1118731, '>=2.1.0 <5.2.4'],
-      [1123262, '>=1.1.0 <5.2.5'],
-    ].map(([id, vulnerableVersions]) => ({
-      id,
-      severity: 'high',
-      title: `reviewed ws advisory ${id}`,
       vulnerable_versions: vulnerableVersions,
     })),
     'xmlhttprequest-ssl': [
@@ -303,6 +285,10 @@ describe('production security exception and deployment gates', () => {
     const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
     const packageLock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
 
+    const oldTransport = structuredClone(packageLock);
+    oldTransport.packages['node_modules/engine.io-client/node_modules/ws'] = { version: '3.3.3' };
+    expect(() => audit.verifyPinnedSocketIoException(packageJson, oldTransport))
+      .toThrow('CHZZK transport must share the patched root ws dependency');
     const changedSpec = structuredClone(packageLock);
     changedSpec.packages['node_modules/socket.io-client'].dependencies['socket.io-parser'] = '3.1.3';
     expect(() => audit.verifyPinnedSocketIoException(packageJson, changedSpec))
@@ -325,7 +311,7 @@ describe('production security exception and deployment gates', () => {
 
   test('only the complete exact reviewed advisory set is allowed', () => {
     const result = audit.inspectAuditReport(knownAuditReport());
-    expect(result.allowed).toHaveLength(6);
+    expect(result.allowed).toHaveLength(5);
     expect(result.blocking).toHaveLength(0);
 
     const changed = knownAuditReport();
@@ -346,15 +332,19 @@ describe('production security exception and deployment gates', () => {
       .toContain('socket.io-parser');
 
     const staleWsAdvisory = knownAuditReport();
-    staleWsAdvisory.vulnerabilities.ws.via[1] = advisory(1122894, 'ws');
+    staleWsAdvisory.vulnerabilities.ws = {
+      name: 'ws', severity: 'high', range: '1.1.0 - 5.2.4', fixAvailable: { ...expectedFix },
+      via: [1118731, 1123262].map((source) => advisory(source, 'ws')),
+      effects: ['engine.io-client'], nodes: ['node_modules/engine.io-client/node_modules/ws'],
+    };
     const staleWsResult = audit.inspectAuditReport(staleWsAdvisory);
     expect(staleWsResult.blocking.map((item) => item.name)).toContain('ws');
 
     const missingEntry = knownAuditReport();
-    delete missingEntry.vulnerabilities.ws;
+    delete missingEntry.vulnerabilities.parseuri;
     expect(audit.inspectAuditReport(missingEntry).blocking).toContainEqual({
-      name: 'ws',
-      severity: 'missing-high',
+      name: 'parseuri',
+      severity: 'missing-moderate',
       nodes: [],
     });
   });
@@ -362,7 +352,7 @@ describe('production security exception and deployment gates', () => {
   test('a patch-only npm fix recommendation does not expand the reviewed exception', () => {
     const report = knownAuditReport();
     for (const entry of Object.values(report.vulnerabilities)) entry.fixAvailable.version = '4.8.4';
-    expect(audit.inspectAuditReport(report).allowed).toHaveLength(6);
+    expect(audit.inspectAuditReport(report).allowed).toHaveLength(5);
     expect(audit.inspectAuditReport(report).blocking).toHaveLength(0);
 
     report.vulnerabilities['socket.io-parser'].via[4].range = '<3.3.7';
@@ -391,8 +381,8 @@ describe('production security exception and deployment gates', () => {
       (report) => report.vulnerabilities['socket.io-client'].via.push('xmlhttprequest-ssl'),
       (report) => report.vulnerabilities.parseuri.effects.pop(),
       (report) => report.vulnerabilities.parseuri.effects.push('unreviewed-consumer'),
-      (report) => report.vulnerabilities.ws.nodes.pop(),
-      (report) => report.vulnerabilities.ws.nodes.push('node_modules/ws'),
+      (report) => report.vulnerabilities.parseuri.nodes.pop(),
+      (report) => report.vulnerabilities.parseuri.nodes.push('node_modules/socket.io-client/node_modules/parseuri'),
       (report) => { report.vulnerabilities.parseuri.via[0].dependency = 'other-package'; },
       (report) => { report.vulnerabilities.parseuri.via[0].source = '1107224'; },
       (report) => { report.vulnerabilities['socket.io-parser'].via[4].severity = 'critical'; },
@@ -476,16 +466,13 @@ describe('production security exception and deployment gates', () => {
       'engine.io-client',
       'socket.io-client',
     ]);
-    expect(report.vulnerabilities.ws.nodes).toEqual([
-      'node_modules/engine.io-client/node_modules/ws',
-    ]);
+    expect(report.vulnerabilities.ws).toBeUndefined();
     expect(audit.inspectAuditReport(report)).toEqual({
       allowed: expect.arrayContaining([
         expect.objectContaining({ name: 'socket.io-client' }),
         expect.objectContaining({ name: 'engine.io-client' }),
         expect.objectContaining({ name: 'parseuri' }),
         expect.objectContaining({ name: 'socket.io-parser' }),
-        expect.objectContaining({ name: 'ws' }),
         expect.objectContaining({ name: 'xmlhttprequest-ssl' }),
       ]),
       blocking: [],
@@ -536,7 +523,7 @@ describe('production security exception and deployment gates', () => {
       }],
     }, fallbackLock());
     expect(audit.inspectAuditReport(unaffected).allowed).toEqual([]);
-    expect(audit.inspectAuditReport(unaffected).blocking).toHaveLength(6);
+    expect(audit.inspectAuditReport(unaffected).blocking).toHaveLength(5);
   });
 
   test('bulk fallback rejects duplicate advisory identities instead of silently deduplicating them', () => {

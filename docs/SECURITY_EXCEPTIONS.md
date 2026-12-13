@@ -39,8 +39,8 @@ than suppressed.
 - Status: approved, required compatibility exception
 - Package: `socket.io-client@2.0.3` (exact version; no range)
 - Scope: the authenticated server-side CHZZK session client only
-- Last reviewed: 2026-08-11 (added GHSA-2m8v-j782-fhvr / CVE-2026-69185; npm source `1130711`)
-- Next scheduled review: 2026-11-11, or immediately when npm reports a changed finding
+- Last reviewed: 2026-12-13 (removed the nested `ws` exception)
+- Next scheduled review: 2027-03-13, or immediately when npm reports a changed finding
 - Review trigger: any CHZZK session protocol change, any new advisory in this dependency chain, or a validated replacement client
 
 CHZZK's session endpoint currently requires the Socket.IO 2.x protocol used by `socket.io-client@2.0.3`. Upgrading this dependency to Socket.IO 3.x or 4.x breaks the production CHZZK chat session handshake. Do not upgrade, override, deduplicate, or replace this package or its locked transitive dependency chain until the replacement has passed an end-to-end CHZZK live-session compatibility test.
@@ -49,11 +49,12 @@ This exception covers only the currently audited advisory IDs in the locked depe
 
 - `parseuri`: GHSA-6fx8-h7jm-663j
 - `socket.io-parser`: GHSA-xfhh-g9f5-x4m4, GHSA-qm95-pgcg-qqfq, GHSA-cqmj-92xf-r6r9, GHSA-677m-j7p3-52f9, GHSA-2m8v-j782-fhvr (npm source `1130711`)
-- nested `ws`: GHSA-3h5v-q93c-6h6q, GHSA-96hv-2xvq-fx4p
 - `xmlhttprequest-ssl`: GHSA-h4j5-c7cj-74xg, GHSA-72mh-269x-7mh5
 - aggregate findings reported by npm for `engine.io-client` and `socket.io-client` only when they are caused exclusively by the entries above
 
 No future advisory is implicitly approved. `npm run audit:production` verifies the exact package versions, dependency paths, registry download URLs, integrity hashes, advisory IDs, severities, and affected ranges. A new or altered advisory, a changed package artifact or dependency path, or any unrelated production vulnerability fails the gate.
+
+For [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr), the approved December 2026 change replaces only the private WebSocket transport of `engine.io-client@3.1.6` with the patched root `ws`. There is no longer any advisory exception for `ws`. The Socket.IO protocol, parser and client remain pinned. For this change only, the release check is a loopback Engine.IO 3 / Socket.IO 2 session with the real ingress client followed by production health checks, not a live authenticated CHZZK broadcast.
 
 The informational npm `fixAvailable` recommendation may move between stable patches in the reviewed `socket.io-client@4.8.x` line (at least `4.8.3`). The recommendation changing to `4.8.4` alone does not change the accepted risk and does not install or approve a replacement client. Its package name, major-upgrade flag, and object shape remain checked; a different release line still fails. All installed versions, advisory identities, severities, ranges, and dependency graph checks above remain exact.
 
