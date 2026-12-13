@@ -349,6 +349,26 @@ describe('production security exception and deployment gates', () => {
     });
   });
 
+  test('npm 10 transport metadata requires both transitive entries and the exact reviewed parent', () => {
+    const report = knownAuditReport();
+    const entries = report.vulnerabilities;
+    Object.assign(entries['engine.io-client'], { isDirect: false, effects: [], fixAvailable: true });
+    expect(audit.inspectAuditReport(report).blocking.length).toBeGreaterThan(0);
+    Object.assign(entries['xmlhttprequest-ssl'], { isDirect: false, fixAvailable: true });
+    expect(audit.inspectAuditReport(report).blocking).toEqual([]);
+    for (const mutate of [
+      v => { v['engine.io-client'].effects.push('unknown'); },
+      v => { v['engine.io-client'].isDirect = true; },
+      v => { v['socket.io-client'].via.shift(); },
+      v => { v['xmlhttprequest-ssl'].via[0].source = 9999999; },
+      v => { v['xmlhttprequest-ssl'].nodes = ['node_modules/unreviewed']; },
+    ]) {
+      const changed = structuredClone(report);
+      mutate(changed.vulnerabilities);
+      expect(audit.inspectAuditReport(changed).blocking.length).toBeGreaterThan(0);
+    }
+  });
+
   test('a patch-only npm fix recommendation does not expand the reviewed exception', () => {
     const report = knownAuditReport();
     for (const entry of Object.values(report.vulnerabilities)) entry.fixAvailable.version = '4.8.4';

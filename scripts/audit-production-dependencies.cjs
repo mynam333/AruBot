@@ -358,6 +358,23 @@ function isNpmAuditV2Report(report) {
     && isRecord(report.vulnerabilities);
 }
 
+// npm 10.9.9 omits the reverse parent of the overridden engine transport and
+// emits boolean recommendations for that subtree. Require the complete shape
+// and a verified forward edge before using the root recommendation.
+function reviewedTransportMetadata(entries) {
+  const root = entries['socket.io-client'];
+  const transport = entries['engine.io-client'];
+  const xhr = entries['xmlhttprequest-ssl'];
+  if (!isKnownExceptionEntry('socket.io-client', root)
+    || transport?.isDirect !== false || xhr?.isDirect !== false
+    || !exactArrayMatch(transport.effects, [])
+    || transport.fixAvailable !== true || xhr.fixAvailable !== true) return null;
+  return {
+    'engine.io-client': { ...transport, effects: ['socket.io-client'], fixAvailable: root.fixAvailable },
+    'xmlhttprequest-ssl': { ...xhr, fixAvailable: root.fixAvailable },
+  };
+}
+
 function inspectAuditReport(report) {
   if (!isNpmAuditV2Report(report)) {
     throw new Error('Unsupported or malformed npm audit JSON report');
@@ -365,13 +382,14 @@ function inspectAuditReport(report) {
 
   const allowed = [];
   const blocking = [];
+  const transportMetadata = reviewedTransportMetadata(report.vulnerabilities);
   for (const [name, vulnerability] of Object.entries(report.vulnerabilities || {})) {
     const item = {
       name,
       severity: String(vulnerability?.severity || 'unknown'),
       nodes: Array.isArray(vulnerability?.nodes) ? vulnerability.nodes.map(String) : [],
     };
-    if (isKnownExceptionEntry(name, vulnerability)) allowed.push(item);
+    if (isKnownExceptionEntry(name, transportMetadata?.[name] ?? vulnerability)) allowed.push(item);
     else blocking.push(item);
   }
   for (const [name, exception] of Object.entries(KNOWN_EXCEPTION)) {
