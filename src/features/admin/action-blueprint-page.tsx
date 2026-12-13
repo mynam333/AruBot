@@ -156,6 +156,7 @@ type NodeType =
   | 'end'
   | 'chat'
   | 'commandExecute'
+  | 'warudo'
   | 'wait'
   | 'condition'
   | 'setVariable'
@@ -463,6 +464,7 @@ const nodeCatalog: Array<{
   { type: 'obs', title: 'OBS', body: '장면/소스/필터 제어', group: '연동', icon: Radio, tone: 'mint', config: { connectionId: '', action: 'scene.switch', sceneName: '', sourceName: '', filterTargetType: 'source', filterTargetName: '', filterName: '', enabled: true } },
   { type: 'http', title: 'HTTP 요청', body: '외부 도구 깨우기', group: '연동', icon: Network, tone: 'neutral', config: { method: 'POST', url: '', body: '{}' } },
   { type: 'websocket', title: 'WebSocket', body: '로컬 도구에 메시지', group: '연동', icon: Network, tone: 'neutral', config: { url: '', message: '{}', timeoutMs: 8000 } },
+  { type: 'warudo', title: 'Warudo 실행', body: '플러그인에 트리거 전송', group: '연동', icon: Radio, tone: 'cyan', config: { trigger: '', args: '' } },
   { type: 'udp', title: 'UDP', body: '장비/효과 실행', group: '연동', icon: Network, tone: 'neutral', config: { host: '127.0.0.1', port: 0, message: '' } },
   { type: 'tits', title: 'T.I.T.S', body: '아이템/트리거 실행', group: '로컬', icon: Activity, tone: 'amber', config: { triggerId: '', strength: 1, durationMs: 1000 } },
   { type: 'vtube', title: 'VTube Studio', body: '핫키/파라미터 제어', group: '로컬', icon: Bot, tone: 'cyan', config: { hotkeyId: '', parameter: '', value: '' } },
@@ -633,6 +635,11 @@ function requiredConfigErrors(node: BlueprintNode) {
     if (!Number.isFinite(value) || value < min || value > max) errors.push(`${label}: ${field} 값이 올바른 숫자여야 합니다.`);
   };
   if (node.type === 'chat') need('message', '메시지');
+  if (node.type === 'warudo') {
+    need('trigger', '트리거 이름');
+    if (String(cfg.trigger || '').length > 80 || /[{}]|::/.test(String(cfg.trigger || ''))) errors.push('Warudo 트리거는 80자 이하로 입력하고 중괄호와 ::는 제외하세요.');
+    if (String(cfg.args || '').split(/\r?\n/).length > 16) errors.push('Warudo 인자는 최대 16개입니다.');
+  }
   if (node.type === 'commandExecute') {
     need('platform', '실행 플랫폼');
     need('command', '채팅 명령어');
@@ -920,6 +927,7 @@ function nodePreview(node: BlueprintNode) {
   if (node.type === 'parallel') return '출력 포트에 연결된 노드를 동시에 실행';
   if (node.type === 'http') return `${String(node.config.method || 'GET')} ${String(node.config.url || 'URL 미설정')}`;
   if (node.type === 'websocket') return String(node.config.url || 'WSS URL 미설정');
+  if (node.type === 'warudo') return String(node.config.trigger || '트리거 미설정');
   if (node.type === 'udp') return `${String(node.config.host || '127.0.0.1')}:${String(node.config.port || '포트 미설정')}`;
   if (node.type === 'obs') {
     const parts = [String(node.config.action || 'scene.switch'), node.config.sceneName, node.config.filterTargetName || node.config.sourceName, node.config.filterName]
@@ -978,6 +986,7 @@ function nodeOutputHints(node: Pick<BlueprintNode, 'id' | 'type'>) {
     sound: ['queued}', 'jobId}'],
     http: ['queued}', 'jobId}'],
     websocket: ['queued}', 'jobId}'],
+    warudo: ['command}', 'args}', 'sent}', 'ok}'],
     udp: ['queued}', 'jobId}'],
     obs: ['queued}', 'jobId}'],
     tits: ['queued}', 'jobId}'],
@@ -2074,7 +2083,7 @@ export function ActionBlueprintPage() {
       toast.error('검증 항목을 먼저 해결한 뒤 테스트할 수 있습니다.');
       return;
     }
-    if (mode === 'connected' && !window.confirm('연결 기기 실제 테스트: 현재 초안을 저장한 뒤 OBS, 로컬 명령, 소리, 오버레이 및 외부 요청을 실제 실행합니다. 방송 화면에 반영될 수 있으며 대기 작업은 나중에 실행될 수 있습니다. 중첩 액션은 게시 버전을 사용합니다. 시청자 포인트와 채팅은 변경하지 않습니다. 계속할까요?')) return;
+    if (mode === 'connected' && !window.confirm('연결 기기 실제 테스트: 현재 초안을 저장한 뒤 Warudo, OBS, 로컬 명령, 소리, 오버레이 및 외부 요청을 실제 실행합니다. 방송 화면에 반영될 수 있으며 대기 작업은 나중에 실행될 수 있습니다. 중첩 액션은 게시 버전을 사용합니다. 아루봇 내부 포인트와 채팅은 변경하지 않지만 외부 프로그램에 연결된 후속 동작은 실행될 수 있습니다. 계속할까요?')) return;
     setTesting(true);
     setActiveRunNodeId(null);
     try {
@@ -3346,6 +3355,17 @@ function ConfigFields({
     );
   }
   if (node.type === 'chat') return <LongField label="메시지" value={String(cfg.message || '')} onChange={(value) => onChange('message', value)} />;
+  if (node.type === 'warudo') {
+    return (
+      <div className="grid gap-3">
+        <Field label="트리거 이름" value={String(cfg.trigger || '')} onChange={(value) => onChange('trigger', value)} />
+        <LongField label="인자 (선택, 한 줄에 하나)" value={String(cfg.args || '')} onChange={(value) => onChange('args', value)} />
+        <p className="text-xs leading-5 text-muted-foreground">
+          Warudo의 ‘아루봇 명령어 수신’ 노드와 같은 이름을 입력하세요. 인자에는 {'{user.username}'} 같은 변수도 사용할 수 있습니다.
+        </p>
+      </div>
+    );
+  }
   if (node.type === 'commandExecute') {
     return (
       <div className="grid gap-3">

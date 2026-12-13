@@ -747,7 +747,10 @@ async function ensureTokensTableExists() {
 }
 
 // ---------------- API Keys ----------------
+let apiKeysReadyFor = null;
 async function ensureApiKeysTable() {
+  const dbUrl = getDbUrl();
+  if (dbUrl && apiKeysReadyFor === dbUrl) return;
   await withPgClient(async (pg) => {
     await pg.query(`
       create table if not exists api_keys (
@@ -767,15 +770,16 @@ async function ensureApiKeysTable() {
       alter table api_keys add column if not exists scopes text[] not null default array['user-api','desktop','warudo']::text[];
       alter table api_keys add column if not exists expires_at timestamptz;
       alter table api_keys add column if not exists device_id text;
-      update api_keys set expires_at = coalesce(expires_at, now() + interval '90 days');
+      update api_keys set expires_at = now() + interval '90 days' where expires_at is null;
       alter table api_keys alter column expires_at set not null;
       create unique index if not exists idx_api_keys_hash on api_keys(api_key_hash) where api_key_hash is not null;
       create index if not exists idx_api_keys_owner_active on api_keys(owner_pid, expires_at desc) where revoked = false;
     `);
   });
+  apiKeysReadyFor = dbUrl;
 }
 
-const API_KEY_SCOPES = new Set(['user-api', 'desktop', 'warudo']);
+const API_KEY_SCOPES = new Set(['user-api', 'desktop', 'warudo', 'warudo-points']);
 
 function normalizeApiKeyScopes(scopes) {
   const values = Array.isArray(scopes) ? scopes : String(scopes || '').split(',');
@@ -812,6 +816,7 @@ export async function getOwnerPidForApiKey(key, options = {}) {
       `select api_key, api_key_hash, owner_pid, revoked, scopes, expires_at, device_id
          from api_keys
         where (api_key_hash = $1 or api_key = $2)
+          and (api_key_hash is null or api_key_hash = $1)
           and revoked = false
           and expires_at > now()
         limit 1`,
@@ -917,6 +922,7 @@ export async function getActiveApiKeyForOwner(ownerPid, options = {}) {
     const r = await pg.query(
       `select api_key from api_keys
         where owner_pid = $1 and revoked = false and expires_at > now()
+          and device_id is distinct from 'arubot-warudo-v2'
           and ($2::text[] is null or scopes @> $2::text[])
         order by created_at desc limit 1`,
       [String(ownerPid), requiredScopes.length ? requiredScopes : null]
@@ -924,6 +930,43 @@ export async function getActiveApiKeyForOwner(ownerPid, options = {}) {
     row = r?.rows?.[0] || null;
   });
   return row ? revealSecret(row.api_key) : null;
+}
+
+// Keep the plugin independent of desktop and full user API keys. A replacement
+// invalidates outstanding Warudo tickets and never returns a previously issued key.
+export async function manageWarudoKey(ownerPid, operation, allowPoints = false) {
+  await ensureApiKeysTable();
+  if (operation === 'status') {
+    return withPgClient(async pg => {
+      const { rows } = await pg.query(
+        "select expires_at, scopes from api_keys where owner_pid=$1 and device_id='arubot-warudo-v2' and not revoked and expires_at>now() order by created_at desc limit 1", [ownerPid]);
+      return { expiresAt: rows[0]?.expires_at || null, allowPoints: rows[0]?.scopes?.includes('warudo-points') || false };
+    });
+  }
+  if (!['issue', 'revoke'].includes(operation)) throw new Error('Invalid operation');
+  await ensureApiWebSocketTicketsTable();
+  return withPgClient(async pg => {
+    await pg.query('begin');
+    try {
+      await pg.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', ['warudo-key:' + ownerPid]);
+      await pg.query("update api_keys set revoked=true where owner_pid=$1 and device_id='arubot-warudo-v2' and not revoked", [ownerPid]);
+      await pg.query("delete from api_websocket_tickets where owner_pid=$1 and scope='warudo' and consumed_at is null", [ownerPid]);
+      let result = { expiresAt: null, allowPoints: false };
+      if (operation === 'issue') {
+        const apiKey = 'wp_' + crypto.randomBytes(32).toString('hex');
+        const hash = secretHash(apiKey);
+        const { rows } = await pg.query(
+          "insert into api_keys (api_key,api_key_hash,owner_pid,scopes,device_id,expires_at) values ($1,$2,$3,$4,'arubot-warudo-v2',now()+interval '90 days') returning expires_at",
+          ['warudo:' + hash, hash, ownerPid, allowPoints ? ['warudo', 'warudo-points'] : ['warudo']]);
+        result = { apiKey, expiresAt: rows[0].expires_at, allowPoints };
+      }
+      await pg.query('commit');
+      return result;
+    } catch (error) {
+      await pg.query('rollback').catch(() => {});
+      throw error;
+    }
+  });
 }
 
 export async function revokeAllApiKeysForOwner(ownerPid) {

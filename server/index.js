@@ -100,6 +100,8 @@ import { DEFAULT_ATTENDANCE_MESSAGE, renderAttendanceTemplate } from './attendan
 import { executeAttendanceSpecialOperations, extractAttendanceSpecialVariables } from './attendance-special-variables.js';
 import { renderDonationResponse, dispatchDonationRuleDesktop } from './donation-response.js';
 import { executePngtuberActionTokens, getPngtuberActionTokenCounts } from './pngtuber-actions.js';
+import { deliverWarudoEvent, pollWarudoEvent, runWarudoToken, runWarudoTrigger, validWarudoTrigger, warudoTokens } from './warudo.js';
+import { manageWarudoKey } from './supabase.js';
 import { createDonationTestHandler } from './donation-test.js';
 import { prepareCounterVariablePlan, resolveCounterVariablePlan, stripUnplannedCounterVariables } from './counter-variables.js';
 import { memoVariableStore } from './supabase.js';
@@ -9503,6 +9505,10 @@ function validateBlueprintNodeConfig(node = {}) {
     if (!Number.isFinite(value) || value < min || value > max) errors.push(`${label}: ${field} 값이 올바른 숫자여야 합니다.`);
   };
   if (node.type === 'chat') need('message', '메시지');
+  if (node.type === 'warudo') {
+    if (!validWarudoTrigger(config.trigger)) errors.push('Warudo 트리거 이름은 1~80자로 입력하세요. 중괄호와 ::는 사용할 수 없습니다.');
+    if (String(config.args || '').split(/\r?\n/).length > 16) errors.push('Warudo 인자는 최대 16개입니다.');
+  }
   if (node.type === 'commandExecute') {
     need('platform', '실행 플랫폼');
     need('command', '채팅 명령어');
@@ -9896,7 +9902,7 @@ async function resolveBlueprintCommandChannelUid(ownerUserId, sid, platform, con
   return String(liveInfo?.channelId || await resolveBlueprintChannelUid(ownerUserId, context).catch(() => '') || '');
 }
 
-async function emitBlueprintCommandEvent(sid, platform, payload) {
+async function emitBlueprintCommandEvent(sid, platform, payload, template = '') {
   if (payload.executionContext?.testMode === 'connected') {
     // Test delivery uses the authenticated owner's desktop subscription, not a
     // simulated channel identity, and must not leave a delayed Warudo event.
@@ -9907,7 +9913,7 @@ async function emitBlueprintCommandEvent(sid, platform, payload) {
     const owner = await getOwnerInfoForSid(sid).catch(() => null);
     if (owner?.channelId) targetPid = `user:${String(owner.channelId)}`;
   }
-  try { emitWarudoEvent(targetPid, payload); } catch { }
+  if (!/\$\{\s*(?:warudo|와루도)::/i.test(template)) emitWarudoEvent(sid, payload);
   try { broadcastToDesktop(targetPid, { ...payload, metadata: payload.executionContext }); } catch { }
 }
 
@@ -10015,7 +10021,7 @@ async function executeBlueprintCommandNode({
     });
     const actionResult = await executeAndStripActionVariableTokens(sid, memoPlan.text, {
       ...context, source: 'manual_test', testMode: 'connected', dryRun: false,
-      responseTemplate: selectedResponse,
+      responseTemplate: selectedResponse, argsText,
       noPointCost: true, requirePublishedBlueprint: true, platform: selectedPlatform,
       trigger: { ...(context.trigger || {}), message: command, keyword: commandMatch.matchedText, platform: selectedPlatform },
       command: { keyword: commandMatch.matchedText, text: command, ruleId: rule.id || null },
@@ -10067,7 +10073,7 @@ async function executeBlueprintCommandNode({
       runId: run.id || null,
     },
   };
-  await emitBlueprintCommandEvent(sid, selectedPlatform, commandPayload);
+  await emitBlueprintCommandEvent(sid, selectedPlatform, commandPayload, selectedResponse);
 
   const videoDonationToken = /\$\{\s*(?:video_donation|bgm_request)\s*\}/i;
   const videoDonationTokens = /\$\{\s*(?:video_donation|bgm_request)\s*\}/ig;
@@ -10122,7 +10128,7 @@ async function executeBlueprintCommandNode({
 
   const actionResult = await executeAndStripActionVariableTokens(sid, response, {
     ...context,
-    responseTemplate: selectedResponse,
+    responseTemplate: selectedResponse, argsText,
     source: 'blueprint-command',
     platform: selectedPlatform,
     trigger: {
@@ -10311,6 +10317,12 @@ async function executeActionBlueprint(ownerUserId, idOrSlug, context = {}, inter
       } else if (node.type === 'chat') {
         const message = (await renderDisplayText(config.message || config.text || '')).slice(0, 100);
         output = await executeBlueprintChatNode(ownerUserId, sid, node, message, runtimeContext);
+      } else if (node.type === 'warudo') {
+        commandExecution.consume('actions');
+        const args = String(config.args || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+          .map(s => renderBlueprintTemplate(s, scope));
+        output = runWarudoTrigger(sid, { trigger: config.trigger, args }, { ...runtimeContext, dryRun }, emitWarudoEvent);
+        if (!output.ok) throw new Error(output.error);
       } else if (node.type === 'commandExecute') {
         const command = renderBlueprintTemplate(config.command || '', scope);
         const currentActionKeys = [blueprint.id, blueprint.slug].map(String).filter(Boolean);
@@ -12052,7 +12064,7 @@ async function executeResponseActions(sid, text, context = {}) {
   return commandExecution.scope(sid, async () => {
     assertSafeTextPayload([text, context]);
     const source = String(text || '');
-    if (!/\$\{\s*(?:pngtuber|짚톡)(?=::|\s*\})/i.test(source)) {
+    if (!/\$\{\s*(?:pngtuber|짚톡|warudo|와루도)(?=::|\s*\})/i.test(source)) {
       const hasActionToken = /\$\{\s*(?:action|automation|blueprint)::([^}]+)\s*\}/i.test(source);
       if (!hasActionToken) return { text: source, used: false, jobs: [] };
       const jobs = await executeActionVariableTokens(sid, source, context);
@@ -12060,14 +12072,18 @@ async function executeResponseActions(sid, text, context = {}) {
     }
     // Only saved tokens authorize a reaction; rendered viewer data cannot add or change one.
     const authorizedTokens = getPngtuberActionTokenCounts(context.responseTemplate);
+    const authorizedWarudo = /\$\{\s*(?:warudo|와루도)/i.test(source) ? warudoTokens(context.responseTemplate) : null;
     const ownerUserId = ownerUserIdFromSid(sid);
     const jobs = [];
     const parts = [];
     let offset = 0;
-    const tokens = /\$\{\s*(?:(?:action|automation|blueprint)::[^}]+|(?:pngtuber|짚톡)(?=::|\s*\})[^}]*)\}/gi;
+    const tokens = /\$\{\s*(?:(?:action|automation|blueprint)::[^}]+|(?:pngtuber|짚톡|warudo|와루도)(?=::|\s*\})[^}]*)\}/gi;
     for (const match of source.matchAll(tokens)) {
       parts.push(source.slice(offset, match.index));
-      if (/^\$\{\s*(?:pngtuber|짚톡)/i.test(match[0])) {
+      if (/^\$\{\s*(?:warudo|와루도)/i.test(match[0])) {
+        commandExecution.consume('actions');
+        jobs.push(runWarudoToken(sid, match[0], authorizedWarudo, context, emitWarudoEvent));
+      } else if (/^\$\{\s*(?:pngtuber|짚톡)/i.test(match[0])) {
         const result = await executePngtuberActionTokens(match[0], context, {
           ownerUserId, commandExecution, authorizedTokens,
           queueJob: (job) => queueBlueprintAutomationJob(ownerUserId, job, context),
@@ -12635,6 +12651,8 @@ async function executeRouletteResultCommand(sid, commandText, userId, username, 
       const channelUid = context.channelUid || await resolveBlueprintCommandChannelUid(ownerUserIdFromSid(sid), sid, provider, context);
       const args = match.argsText ? match.argsText.split(/\s+/).filter(Boolean) : [];
       const command = { keyword: match.matchedText, text: commandText, ruleId: rule.id, ruleName: rule.name || null };
+      const responses = (Array.isArray(rule.responses) ? rule.responses : []).filter(value => typeof value === 'string');
+      const response = responses[Math.floor(Math.random() * responses.length)] || '';
       await emitBlueprintCommandEvent(sid, provider, {
         type: 'command', cmd: match.matchedText, args, from: { userId, username }, at: Date.now(),
         source: 'arubot-roulette', executionContext: {
@@ -12642,9 +12660,7 @@ async function executeRouletteResultCommand(sid, commandText, userId, username, 
           originalCommand: commandText, executedFromRoulette: true, noPointsDeducted: true,
           originalUser: { userId, username },
         },
-      });
-      const responses = (Array.isArray(rule.responses) ? rule.responses : []).filter(value => typeof value === 'string');
-      const response = responses[Math.floor(Math.random() * responses.length)] || '';
+      }, response);
       const result = await renderRouletteActionTemplate(sid, response, {
         ...context, source: 'roulette-command', sid, provider, platform: provider, userId, username,
         command, argsText: match.argsText, user: { userId, username }, chatPost: post,
@@ -13253,7 +13269,7 @@ async function recordPredictionEventLogs(sid, prediction, context = {}) {
 
 async function recordCommandExecutionLog(sid, context = {}) {
   if (!context.executed) return;
-  const pngtuberFailed = Array.isArray(context.actionJobs) && context.actionJobs.some(job => job?.kind === 'pngtuber' && job.ok === false);
+  const deviceFailed = Array.isArray(context.actionJobs) && context.actionJobs.some(job => ['pngtuber', 'warudo'].includes(job?.kind) && job.ok === false);
   const statsUpdate = updateBotStats(sid, { messagesProcessed: 0, commandsHandled: 1 }).catch((error) => {
     console.warn('[Bot Stats] command increment skipped:', error?.message || error);
     return null;
@@ -13270,7 +13286,7 @@ async function recordCommandExecutionLog(sid, context = {}) {
     pointAfter: context.pointAfter ?? null,
     triggerName: context.triggerName || null,
     targetName: context.targetName || null,
-    status: context.status || (pngtuberFailed ? 'failed' : 'success'),
+    status: context.status || (deviceFailed ? 'failed' : 'success'),
     summary: context.summary || `${context.triggerName || '명령어'} 실행${context.targetName ? ` · ${context.targetName}` : ''}`,
     resultLabel: context.resultLabel || null,
     resultValue: context.resultValue || null,
@@ -13284,6 +13300,7 @@ async function recordCommandExecutionLog(sid, context = {}) {
         runId: job.runId || job.result?.run?.id || job.run?.id || null,
         jobId: job.job?.id || job.jobId || null,
         kind: job.kind || null,
+        ...(job.kind === 'warudo' ? { command: job.command, sent: job.sent } : {}),
         ...(job.kind === 'pngtuber' ? { jobType: job.jobType, reactionId: job.reactionId || null, durationSec: job.durationSec ?? null } : {}),
         ok: job.ok ?? null,
         error: job.error || job.result?.error || null,
@@ -14684,7 +14701,7 @@ async function initRedis() {
 }
 
 // Resolve pid from API key if present in headers
-async function getPartitionIdByApiKey(req) {
+async function getPartitionIdByApiKey(req, requiredScope = 'user-api') {
   try {
     const auth = req.headers['authorization'];
     let key = req.headers['x-api-key'];
@@ -14692,7 +14709,7 @@ async function getPartitionIdByApiKey(req) {
       key = auth.slice(7).trim();
     }
     if (!key) return null;
-    const pid = await getOwnerPidForApiKey(String(key), { requiredScope: 'user-api' });
+    const pid = await getOwnerPidForApiKey(String(key), { requiredScope });
     if (pid) {
       try { await touchApiKeyLastUsed(String(key)); } catch { }
       return pid;
@@ -14964,54 +14981,22 @@ function getQueue(pid) {
   return q;
 }
 
-function enqueueWarudoEvent(pid, payload) {
+function enqueueWarudoEvent(pid, payload, options) {
   if (inspectTextPayload(payload)) return false;
-  const q = getQueue(pid);
-  // If someone is waiting, deliver immediately
-  const waiter = q.waiters.shift();
-  if (waiter) {
-    try { waiter.resolve(payload); } catch { }
-    return true;
-  }
-  q.items.push(payload);
-  // Also broadcast to any WS clients connected under this pid
-  try {
-    const set = pidSockets.get(pid);
-    if (set && set.size > 0) {
-      const msg = JSON.stringify({ event: payload, eventData: payload });
-      let sent = 0;
-      for (const ws of Array.from(set)) {
-        try { if (ws.readyState === 1) { ws.send(msg); sent++; } } catch { }
-      }
-    }
-  } catch (e) { console.error('[warudo enqueue] error: ', e?.message || e); }
-  return true;
+  return deliverWarudoEvent(getQueue(pid), pidSockets.get(pid), payload, options);
 }
 
-function emitWarudoEvent(pid, payload) {
-  try { enqueueWarudoEvent(pid, payload); } catch { }
-  if (redisEnabled && redisPublisher) {
-    (async () => {
-      try {
-        const channel = `warudo:pid:${pid}`;
-        const msg = JSON.stringify({ sender: INSTANCE_ID, payload });
-        await redisPublisher.publish(channel, msg);
-      } catch (e) { console.warn('[Redis] publish error', e?.message || e); }
-    })();
+function emitWarudoEvent(pid, payload, options) {
+  const sent = enqueueWarudoEvent(pid, payload, options);
+  if (sent !== false && redisEnabled && redisPublisher) {
+    const message = JSON.stringify({ sender: INSTANCE_ID, payload, liveOnly: options?.liveOnly === true });
+    redisPublisher.publish('warudo:pid:' + pid, message).catch(e => console.warn('[Redis] publish error', e?.message));
   }
+  return sent;
 }
 
-async function nextWarudoEvent(pid, timeoutMs = 25000) {
-  const q = getQueue(pid);
-  if (q.items.length > 0) return q.items.shift();
-  // Long-poll wait
-  return await new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      // timeout: no event
-      resolve(null);
-    }, Math.max(1000, Math.min(30000, Number(timeoutMs) || 25000)));
-    q.waiters.push({ resolve: (v) => { try { clearTimeout(timer); } catch { } resolve(v); } });
-  });
+function nextWarudoEvent(pid, timeoutMs = 25000, response, liveOnly = false) {
+  return pollWarudoEvent(getQueue(pid), timeoutMs, response, liveOnly);
 }
 
 // Producer: push event using API key owner (no cookie)
@@ -15027,15 +15012,7 @@ app.post('/api/warudo/events/push', async (req, res) => {
       userId: body.userId != null ? String(body.userId) : '',
       username: body.username != null ? String(body.username) : ''
     };
-    enqueueWarudoEvent(pid, payload);
-    // Publish to other instances via Redis
-    if (redisEnabled && redisPublisher) {
-      try {
-        const channel = `warudo:pid:${pid}`;
-        const msg = JSON.stringify({ sender: INSTANCE_ID, payload });
-        await redisPublisher.publish(channel, msg);
-      } catch (e) { console.warn('[Redis] publish error', e?.message || e); }
-    }
+    emitWarudoEvent(pid, { ...payload, explicit: true });
     return res.json({ ok: true });
   } catch (e) {
     console.error('[warudo:push] error', e?.message || e);
@@ -15047,10 +15024,11 @@ app.post('/api/warudo/events/push', async (req, res) => {
 // GET /api/warudo/events/next?timeout=25000
 app.get('/api/warudo/events/next', async (req, res) => {
   try {
-    const pid = await getPartitionIdByApiKey(req);
+    const pid = await getPartitionIdByApiKey(req, 'warudo') || await getPartitionIdByApiKey(req);
     if (!pid) return res.status(401).json({ error: 'API key required' });
     const timeout = Math.max(1000, Math.min(30000, Number(req.query.timeout || 25000) || 25000));
-    const evt = await nextWarudoEvent(pid, timeout);
+    res.setHeader('Cache-Control', 'no-store');
+    const evt = await nextWarudoEvent(pid, timeout, res, req.query.live === '1');
     return res.json({ event: evt, eventData: evt });
   } catch (e) {
     console.error('[warudo:next] error', e?.message || e);
@@ -15061,7 +15039,7 @@ app.get('/api/warudo/events/next', async (req, res) => {
 // Debug: inspect current WS registrations (requires API key)
 app.get('/api/warudo/debug/ws', async (req, res) => {
   try {
-    const pid = await getPartitionIdByApiKey(req);
+    const pid = await getPartitionIdByApiKey(req, 'warudo') || await getPartitionIdByApiKey(req);
     if (!pid) return res.status(401).json({ error: 'API key required' });
     const own = pidSockets.get(pid);
     const summary = {
@@ -17204,6 +17182,31 @@ function consumeOAuthState(provider, state, cookieState) {
 }
 
 // --- API Key management endpoints (registered after app init) ---
+async function warudoPluginSettings(req, res) {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    const cookie = getCookieSid(req);
+    const user = cookie && await getSessionUserId(cookie);
+    if (!user || req.botManagement) return res.status(401).json({ error: 'Login required' });
+    const pid = 'user:' + user;
+    const op = req.method === 'GET' ? 'status' : req.body?.operation;
+    if (!['status', 'issue', 'revoke'].includes(op)) return res.status(400).json({ error: 'invalid_operation' });
+    const result = await manageWarudoKey(pid, op, req.body?.allowPoints === true);
+    if (op !== 'status') {
+      for (const ws of pidSockets.get(pid) || []) ws.close(4001, 'Warudo key changed');
+      for (const waiter of [...(warudoQueues.get(pid)?.waiters || [])]) waiter.resolve(null);
+      warudoQueues.delete(pid);
+    }
+    const connected = Array.from(pidSockets.get(pid) || []).some(ws => ws.readyState === 1)
+      || !!warudoQueues.get(pid)?.waiters.length;
+    return res.json({ ...result, connected });
+  } catch {
+    return res.status(500).json({ error: 'warudo_key_unavailable' });
+  }
+}
+app.get('/api/apikey/warudo', warudoPluginSettings);
+app.post('/api/apikey/warudo', rateLimiters.userWrite, warudoPluginSettings);
+
 // Issue a new API key for the logged-in user (cookie session required)
 app.post('/api/apikey/issue', async (req, res) => {
   try {
@@ -22377,6 +22380,7 @@ app.post('/api/bot/settings', rateLimiters.userWrite, async (req, res) => {
 
 const BOT_VARIABLE_PROVIDERS = ['chzzk', 'cime', 'youtube'];
 const BOT_VARIABLES = [
+  { key: '${warudo::인사}', label: 'Warudo 트리거', description: '연결된 Warudo의 아루봇 명령어 수신 노드에 트리거를 보냅니다.', group: '특수 실행', providers: BOT_VARIABLE_PROVIDERS, contexts: ['command', 'donation'], caveat: '${warudo::인사}는 채팅 명령어의 인자를 전달합니다. ${warudo::인사::왼쪽::3}은 고정 인자 두 개를 보냅니다. ${와루도::인사}도 지원합니다. 트리거는 80자, 인자는 최대 16개입니다. 로컬 프로그램은 필요하지 않습니다.' },
   { key: '${memo}', label: '명령어 메모', description: '이 명령어에 저장된 메모를 표시합니다. 스트리머 또는 채팅 관리자가 인자를 입력하면 새 메모로 저장합니다.', group: '메모', providers: BOT_VARIABLE_PROVIDERS, contexts: ['command'], caveat: '예: 응답을 오늘의 공지: ${memo}로 설정한 뒤 !공지 내일 8시에 만나요로 저장하고 !공지로 조회합니다. 일반 시청자는 인자가 있어도 조회만 합니다. 저장 내용은 최대 4,000자이며 특수 변수로 실행하지 않습니다.' },
   { key: '${memo::메모이름}', label: '이름 있는 메모', description: '같은 채널에서 같은 이름의 메모를 공유합니다. 후원 반응에서는 저장된 내용만 읽고, 스트리머·채팅 관리자의 명령어 인자로만 수정합니다.', group: '메모', providers: BOT_VARIABLE_PROVIDERS, contexts: ['command', 'donation'], caveat: '예: ${memo::공지}. 후원 메시지로 메모를 덮어쓰지 않으며, 메모 안의 특수 변수도 실행하지 않습니다. 다른 스트리머의 메모와 분리되며 봇 재시작 후에도 유지됩니다.' },
   { key: '${bgm_request}', label: 'BGM 신청 실행', group: '특수 실행', description: 'YouTube 곡을 BGM 대기열에 넣고 BGM 초당 요금으로 포인트를 차감합니다.', providers: BOT_VARIABLE_PROVIDERS, contexts: ['command'], caveat: 'BGM과 BGM 신청을 모두 켜야 합니다. 사용법: <주소 또는 검색어> [<시작초>] [<종료초>]. 시간은 초 또는 분:초 형식이며 영상 후원과 최대 길이 설정을 공유합니다. 영상 후원이 들어오면 멈추고 종료 후 이어 재생합니다.' },
@@ -23021,9 +23025,16 @@ app.get('/api/channelpoints/list', async (req, res) => {
   }
 });
 
+// A plugin key with the optional points scope can access only these three operations.
+async function getPointsNodeSid(req, res) {
+  const key = apiKeyFromWebSocketHeaders(req);
+  if (key.startsWith('wp_')) return getPartitionIdByApiKey(req, 'warudo-points');
+  return getPartitionId(req, res);
+}
+
 // Set absolute points value
 app.post('/api/channelpoints/set', async (req, res) => {
-  const sid = await getPartitionId(req, res);
+  const sid = await getPointsNodeSid(req, res);
   if (!sid) return res.status(401).json({ error: 'Login required' });
   const { userId, username, points } = req.body || {};
   if (!userId || points == null) return res.status(400).json({ error: 'userId and points are required' });
@@ -23041,7 +23052,7 @@ app.post('/api/channelpoints/set', async (req, res) => {
 
 // Increment/decrement points
 app.post('/api/channelpoints/incr', async (req, res) => {
-  const sid = await getPartitionId(req, res);
+  const sid = await getPointsNodeSid(req, res);
   if (!sid) return res.status(401).json({ error: 'Login required' });
   const { userId, username, delta } = req.body || {};
   if (!userId || delta == null) return res.status(400).json({ error: 'userId and delta are required' });
@@ -23062,7 +23073,7 @@ app.post('/api/channelpoints/incr', async (req, res) => {
 // Response 200: { userId, username, points }
 // Response 404: { error: 'Not found' }
 app.get('/api/channelpoints/get', async (req, res) => {
-  const sid = await getPartitionId(req, res);
+  const sid = await getPointsNodeSid(req, res);
   if (!sid) return res.status(401).json({ error: 'Login required' });
   const userId = String(req.query.userId || '').trim();
   if (!userId) return res.status(400).json({ error: 'userId is required' });
@@ -25532,7 +25543,7 @@ async function ensureChzzkSessionOwned(sid, channelId) {
 
             if (allowExecute && typeof responseToSend === 'string') {
               const actionResult = await executeAndStripActionVariableTokens(sid, responseToSend, {
-                responseTemplate,
+                responseTemplate, argsText: commandMatch.argsText,
                 source: 'chat-command',
                 platform: 'chzzk',
                 command: { keyword: matchedKeyword || '', text, ruleId: r.id || null, ruleName: r.name || null },
@@ -25556,9 +25567,7 @@ async function ensureChzzkSessionOwned(sid, channelId) {
                 // parse args: remove the matched keyword from the start and split by whitespace
                 const rest = commandMatch.argsText;
                 const args = rest.length ? rest.split(/\s+/).map(String) : [];
-                let ownerPid = null;
-                try { const owner = await getOwnerInfoForSid(sid); if (owner?.channelId) ownerPid = `user:${String(owner.channelId)}`; } catch { }
-                if (ownerPid) {
+                if (cmd) {
                   const payload = {
                     type: 'command',
                     cmd,
@@ -25573,17 +25582,12 @@ async function ensureChzzkSessionOwned(sid, channelId) {
                     }
                   };
                   try {
-                    emitWarudoEvent(ownerPid, payload);
-                    console.log(`[Command] Emitted WARUDO event:`, {
-                      cmd,
-                      source: payload.source,
-                      pointsDeducted: payload.executionContext.pointsDeducted,
-                      cost: payload.executionContext.commandCost
-                    });
+                    if (!/\$\{\s*(?:warudo|와루도)::/i.test(responseTemplate)) emitWarudoEvent(sid, payload);
                   } catch { };
                   // Also forward to Electron desktop clients subscribed via /api/desktop/ws
                   try {
-                    broadcastToDesktop(ownerPid, {
+                    const owner = await getOwnerInfoForSid(sid);
+                    if (owner?.channelId) broadcastToDesktop(`user:${String(owner.channelId)}`, {
                       type: 'command',
                       cmd,
                       args,
@@ -26883,7 +26887,7 @@ async function processYoutubeChatAutomation(entry, ev) {
           source: 'youtube-live-chat',
           executionContext: { source: 'youtube-live-chat', pointsDeducted: commandPointDelta < 0, commandCost }
         };
-        try { emitWarudoEvent(sid, payload); } catch { }
+        if (!/\$\{\s*(?:warudo|와루도)::/i.test(responseTemplate)) emitWarudoEvent(sid, payload);
         try { broadcastToDesktop(sid, { ...payload, metadata: payload.executionContext }); } catch { }
       }
 
@@ -26946,7 +26950,7 @@ async function processYoutubeChatAutomation(entry, ev) {
 
       if (allowExecute) {
         const actionResult = await executeAndStripActionVariableTokens(sid, cleaned, {
-          responseTemplate,
+          responseTemplate, argsText,
           source: 'youtube-live-chat-command',
           platform: 'youtube',
           command: { keyword: matchedKeyword || '', text, ruleId: r.id || null, ruleName: r.name || null },
@@ -28117,7 +28121,7 @@ async function processCimeChatAutomation(entry, ev) {
           source: 'cime-chat',
           executionContext: { source: 'cime-chat', pointsDeducted: commandPointDelta < 0, commandCost }
         };
-        try { emitWarudoEvent(sid, payload); } catch { }
+        if (!/\$\{\s*(?:warudo|와루도)::/i.test(responseTemplate)) emitWarudoEvent(sid, payload);
         try { broadcastToDesktop(sid, { ...payload, metadata: payload.executionContext }); } catch { }
       }
 
@@ -28179,7 +28183,7 @@ async function processCimeChatAutomation(entry, ev) {
       }
       if (allowExecute) {
         const actionResult = await executeAndStripActionVariableTokens(sid, cleaned, {
-          responseTemplate,
+          responseTemplate, argsText,
           source: 'cime-chat-command',
           platform: 'cime',
           command: { keyword: matchedKeyword || '', text, ruleId: r.id || null, ruleName: r.name || null },
@@ -31248,6 +31252,15 @@ wss.on('connection', async (ws, req) => {
     let set = pidSockets.get(pid);
     if (!set) { set = new Set(); pidSockets.set(pid, set); }
     set.add(ws);
+    // The v2 client reconnects if no application frame arrives for 45 seconds.
+    if (url.searchParams.get('v') === '2') {
+      ws.send('{"type":"ready"}');
+      const heartbeat = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"heartbeat"}');
+      }, 20000);
+      heartbeat.unref?.();
+      ws.once('close', () => clearInterval(heartbeat));
+    }
     ws.once('close', () => {
       set.delete(ws);
       if (set.size === 0) pidSockets.delete(pid);
@@ -31271,7 +31284,7 @@ wss.on('connection', async (ws, req) => {
             const payload = data?.payload || null;
             if (!payload) return;
             // Enqueue locally to satisfy long-poll and also WS broadcast
-            enqueueWarudoEvent(pid, payload);
+            enqueueWarudoEvent(pid, payload, { liveOnly: data.liveOnly === true });
           } catch { }
         });
         if (ws.readyState !== WebSocket.OPEN && !pidSockets.has(pid)) {

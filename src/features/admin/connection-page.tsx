@@ -1,6 +1,7 @@
 'use client';
 
 import { useBotChannel } from '@/components/app-shell/bot-channel-provider';
+import { WarudoConnection } from './warudo-connection';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
@@ -785,6 +786,8 @@ export function ConnectionPage() {
           </div>
         </div>
       </section>
+
+      {active.role === 'owner' && <WarudoConnection key={active.ownerUserId} />}
 
       {showYoutubeModal ? (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/45 p-4 backdrop-blur-sm">

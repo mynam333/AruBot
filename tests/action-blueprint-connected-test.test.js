@@ -71,6 +71,25 @@ const connected = {
 };
 
 describe('blueprint simulation and connected-device runtime', () => {
+  test('Warudo renders arguments, sends only for a connected test and never queues a desktop job', async () => {
+    const blueprint = graph('effect', [{ type: 'warudo', config: { trigger: '인사', args: '{user.username}\n3' } }]);
+    const { executeActionBlueprint, bindings } = runtime([blueprint], {
+      ...loadSource('server/warudo.js', { '../shared/text-safety.js': loadSource('shared/text-safety.js') }),
+      emitWarudoEvent: jest.fn(() => 1),
+    });
+    const simulated = await executeActionBlueprint('owner', 'effect', { ...connected, testMode: 'simulation' });
+    expect(simulated.nodeOutputs.n0).toMatchObject({ dryRun: true, command: '인사', args: ['Viewer', '3'] });
+    expect(bindings.emitWarudoEvent).not.toHaveBeenCalled();
+    const actual = await executeActionBlueprint('owner', 'effect', connected);
+    expect(actual.ok).toBe(true);
+    expect(bindings.emitWarudoEvent).toHaveBeenCalledWith('user:owner', expect.objectContaining({
+      command: '인사', args: ['Viewer', '3'], username: 'Viewer', explicit: true,
+    }), { liveOnly: true });
+    bindings.emitWarudoEvent.mockReturnValue(0);
+    expect(await executeActionBlueprint('owner', 'effect', connected)).toMatchObject({ ok: false, error: 'warudo_offline' });
+    expect(bindings.queueAutomationJob).not.toHaveBeenCalled();
+    expect(bindings.listAutomationLocalAgents).not.toHaveBeenCalled();
+  });
   test('a balance is numeric for arithmetic and comparison, including when the same run displays a bonus', async () => {
     const blueprint = graph('award', [
       { type: 'setVariable', config: { key: 'double', value: '{user.points} * 2' } },
