@@ -9913,7 +9913,9 @@ async function emitBlueprintCommandEvent(sid, platform, payload, template = '') 
     const owner = await getOwnerInfoForSid(sid).catch(() => null);
     if (owner?.channelId) targetPid = `user:${String(owner.channelId)}`;
   }
-  if (!/\$\{\s*(?:warudo|와루도)::/i.test(template)) emitWarudoEvent(sid, payload);
+  if (!/\$\{\s*(?:warudo|와루도)::/i.test(template)) {
+    try { emitWarudoEvent(sid, payload); } catch { /* Optional mirror; continue desktop delivery. */ }
+  }
   try { broadcastToDesktop(targetPid, { ...payload, metadata: payload.executionContext }); } catch { }
 }
 
@@ -26887,7 +26889,9 @@ async function processYoutubeChatAutomation(entry, ev) {
           source: 'youtube-live-chat',
           executionContext: { source: 'youtube-live-chat', pointsDeducted: commandPointDelta < 0, commandCost }
         };
-        if (!/\$\{\s*(?:warudo|와루도)::/i.test(responseTemplate)) emitWarudoEvent(sid, payload);
+        if (!/\$\{\s*(?:warudo|와루도)::/i.test(responseTemplate)) {
+          try { emitWarudoEvent(sid, payload); } catch { /* Optional mirror; continue the command. */ }
+        }
         try { broadcastToDesktop(sid, { ...payload, metadata: payload.executionContext }); } catch { }
       }
 
@@ -28121,7 +28125,9 @@ async function processCimeChatAutomation(entry, ev) {
           source: 'cime-chat',
           executionContext: { source: 'cime-chat', pointsDeducted: commandPointDelta < 0, commandCost }
         };
-        if (!/\$\{\s*(?:warudo|와루도)::/i.test(responseTemplate)) emitWarudoEvent(sid, payload);
+        if (!/\$\{\s*(?:warudo|와루도)::/i.test(responseTemplate)) {
+          try { emitWarudoEvent(sid, payload); } catch { /* Optional mirror; continue the command. */ }
+        }
         try { broadcastToDesktop(sid, { ...payload, metadata: payload.executionContext }); } catch { }
       }
 

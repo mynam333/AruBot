@@ -138,6 +138,7 @@ test.each(['youtube', 'cime'])('%s real command handler saves only verified mana
     ...load('shared/songbook-commands.js'),
     executeSongbookCommand: jest.fn(async text => text),
     resolveCommandMemoVariables: render,
+    emitWarudoEvent: jest.fn(() => { throw new Error('optional Warudo mirror unavailable'); }),
     makeYoutubeChatPost: () => ({}), makeCimeChatPost: () => ({}),
     executeAndStripActionVariableTokens: async (_sid, text) => { actionInputs.push(text); return { used: false, text }; },
     makeCommandReplyKey: (ev) => ev.id,
@@ -149,6 +150,7 @@ test.each(['youtube', 'cime'])('%s real command handler saves only verified mana
   const handler = loadFunctions([functionName, 'spendChatCommandPoints'], bindings)[functionName];
   const entry = { ownerUserId: 'owner', primarySid: 'user:owner', channelId: 'channel', connected: false, sentReplies: new Set() };
   await handler(entry, { id: '1', userId: 'manager', user: 'Manager', role: { moderator: true }, message: '!공지 원문  ${blueprint::no}  ' });
+  expect(bindings.emitWarudoEvent).toHaveBeenCalledTimes(1);
   expect(store.write).toHaveBeenCalledWith('user:owner', ['rule:memo-rule'], '원문  ${blueprint::no}  ');
   expect(sent.at(-1)).toBe('공지: 원문  ${blueprint::no}  ');
   expect(actionInputs.every((text) => !text.includes('${blueprint::no}'))).toBe(true);

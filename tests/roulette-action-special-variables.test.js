@@ -295,7 +295,9 @@ describe('actual server roulette result integration', () => {
     const result = await r.executeRouletteResultActions(sid, r.defs[0], { label: 'Winner', value: '!fx' }, 'viewer', 'Viewer', 'channel');
     expect(result.command).toMatchObject({ executed: true, pointsDeducted: false });
     expect(r.actions[0]).toMatchObject({ token: '${action::local}', context: { command: { ruleId: 'fx' }, userId: 'viewer' } });
-    expect(r.emitBlueprintCommandEvent).toHaveBeenCalledWith(sid, 'chzzk', expect.objectContaining({ source: 'arubot-roulette', cmd: '!fx' }));
+    expect(r.emitBlueprintCommandEvent).toHaveBeenCalledWith(
+      sid, 'chzzk', expect.objectContaining({ source: 'arubot-roulette', cmd: '!fx' }), '${action::local} {user.name}',
+    );
     expect(r.sent).toEqual(['[룰렛 결과] Viewer']);
   });
 
