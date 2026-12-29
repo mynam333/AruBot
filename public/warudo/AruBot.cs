@@ -16,14 +16,14 @@ using Warudo.Core.Plugins;
 using AruBot.Nodes;
 
 [PluginType(Id = "yuaru.arubot", Name = "아루봇 플러그인", Version = "2.0.0", Author = "유아루",
-    Description = "아루봇 서버에 직접 연결합니다.", SupportUrl = "https://arubot.yuaru.com/connection",
+    Description = "아루봇 서버에 직접 연결합니다.", SupportUrl = "https://arubot.yuaru.com/automations?tab=warudo",
     NodeTypes = new [] { typeof(AruCommandWebhookNode), typeof(AruPointsQueryNode), typeof(AruPointsAdjustNode) })]
 public class AruBotMod : Plugin {
     public static AruBotMod Instance;
     [DataInput, Label("아루봇 전용 키")] public string ApiKey = "";
     [DataInput, Label("WARUDO 연동 사용")] public bool EnableWarudoIntegration = false;
     [Trigger, Label("연결 페이지 열기")]
-    public void TriggerGetAruBotAPIKey() { Application.OpenURL("https://arubot.yuaru.com/connection#warudo"); }
+    public void TriggerGetAruBotAPIKey() { Application.OpenURL("https://arubot.yuaru.com/automations?tab=warudo"); }
 
     internal const string BaseUrl = "https://arubotapi.yuaru.com";
     internal static readonly HttpClient Http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) {

@@ -4,6 +4,7 @@ import { useBotChannel } from '@/components/app-shell/bot-channel-provider';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentType } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
 import {
   Bot,
@@ -16,6 +17,7 @@ import {
   MousePointerClick,
   Play,
   PlugZap,
+  Radio,
   RadioTower,
   RefreshCw,
   Save,
@@ -33,10 +35,11 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { PageHeader } from '@/components/ui/page';
 import { apiUrl, readJson } from '@/shared/api/http';
 import { cn } from '@/shared/lib/utils';
+import { WarudoConnection } from './warudo-connection';
 
 type ExecutionMode = 'web' | 'local';
 type SoundStorageMode = 'managed' | 'local';
-type AutomationTab = 'local' | 'obs' | 'tits' | 'vtube' | 'voice' | 'network' | 'control' | 'connections';
+type AutomationTab = 'local' | 'obs' | 'tits' | 'vtube' | 'warudo' | 'voice' | 'network' | 'control' | 'connections';
 
 type AutomationSettings = {
   integrationMode?: ExecutionMode;
@@ -112,6 +115,7 @@ const tabs: Array<{ id: AutomationTab; label: string; icon: ComponentType<{ clas
   { id: 'obs', label: 'OBS', icon: RadioTower },
   { id: 'tits', label: 'T.I.T.S.', icon: Sparkles },
   { id: 'vtube', label: 'VTube Studio', icon: Bot },
+  { id: 'warudo', label: 'Warudo', icon: Radio },
   { id: 'voice', label: '음성/사운드', icon: Volume2 },
   { id: 'network', label: 'HTTP/WS/UDP', icon: RadioTower },
   { id: 'control', label: '버튼 URL', icon: MousePointerClick },
@@ -165,6 +169,7 @@ function TabButton({
   return (
     <button
       type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={cn(
         'inline-flex min-h-[var(--control-height-sm)] w-full shrink-0 items-center justify-center gap-2 rounded-full border px-[clamp(0.75rem,1.4vw,1rem)] text-sm font-bold leading-tight transition hover:-translate-y-0.5 hover:border-primary/35 sm:w-auto',
@@ -304,7 +309,18 @@ export function AutomationsPage() {
   const ownerControls = active?.role !== 'manager';
   const actionsReadable = canRead('actions');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [activeTab, setActiveTab] = useState<AutomationTab>('local');
+  const requestedTab = useSearchParams()?.get('tab');
+  const visibleTabs = tabs.filter(({ id }) => {
+    if (id === 'warudo') return active?.role === 'owner';
+    return id !== 'control' || ownerControls;
+  });
+  const activeTab = visibleTabs.find(({ id }) => id === requestedTab)?.id ?? 'local';
+  function selectTab(tab: AutomationTab) {
+    const url = new URL(window.location.href);
+    if (tab === 'local') url.searchParams.delete('tab');
+    else url.searchParams.set('tab', tab);
+    window.history.replaceState(null, '', url);
+  }
   const [overview, setOverview] = useState<Overview | null>(null);
   const [blueprints, setBlueprints] = useState<Blueprint[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1369,6 +1385,7 @@ export function AutomationsPage() {
     if (activeTab === 'obs') return renderObsTab();
     if (activeTab === 'tits') return renderTitsTab();
     if (activeTab === 'vtube') return renderVtubeTab();
+    if (activeTab === 'warudo' && active?.role === 'owner') return <WarudoConnection key={active.ownerUserId} />;
     if (activeTab === 'voice') return renderVoiceTab();
     if (activeTab === 'network') return renderNetworkTab();
     if (activeTab === 'control') return ownerControls ? renderControlTab() : null;
@@ -1379,7 +1396,7 @@ export function AutomationsPage() {
     <div className="grid gap-[clamp(1rem,2vw,1.5rem)]">
       <section className="border-b pb-5">
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.42fr)] lg:items-end">
-          <PageHeader className="border-0 pb-0" eyebrow="Integrations" title="방송 자동화" description="OBS, T.I.T.S., VTube Studio, TTS와 로컬 실행 환경을 연결합니다." actions={<Badge tone={hasOnlineAgent ? 'mint' : 'neutral'}>{hasOnlineAgent ? '로컬 온라인' : '로컬 대기'}</Badge>} />
+          <PageHeader className="border-0 pb-0" eyebrow="Integrations" title="방송 자동화" description="OBS, T.I.T.S., VTube Studio, Warudo, TTS와 로컬 실행 환경을 연결합니다." actions={activeTab !== 'warudo' && <Badge tone={hasOnlineAgent ? 'mint' : 'neutral'}>{hasOnlineAgent ? '로컬 온라인' : '로컬 대기'}</Badge>} />
           <div className="grid min-w-0 gap-2 sm:grid-cols-[repeat(3,minmax(0,1fr))]">
             <div className="min-w-0 rounded-[var(--radius-card)] border bg-card p-[clamp(0.75rem,1.4vw,1rem)] text-center shadow-subtle">
               <div className="truncate text-xl font-bold">{localAgents.length}</div>
@@ -1398,14 +1415,14 @@ export function AutomationsPage() {
       </section>
 
       <div className="grid grid-cols-2 gap-2 sm:flex sm:max-w-full sm:flex-wrap">
-        {tabs.filter((tab) => ownerControls || tab.id !== 'control').map((tab) => (
-          <TabButton key={tab.id} active={activeTab === tab.id} label={tab.label} icon={tab.icon} onClick={() => setActiveTab(tab.id)} />
+        {visibleTabs.map((tab) => (
+          <TabButton key={tab.id} active={activeTab === tab.id} label={tab.label} icon={tab.icon} onClick={() => selectTab(tab.id)} />
         ))}
       </div>
 
       {renderActiveTab()}
 
-      {loading ? (
+      {loading && activeTab !== 'warudo' ? (
         <div className="fixed inset-0 z-50 grid place-items-center bg-background/45 backdrop-blur-sm">
           <div className="rounded-[var(--radius-card)] border bg-card p-[clamp(1rem,2vw,1.25rem)] shadow-lift">
             <Loader2 className="mx-auto h-6 w-6 animate-spin text-primary" />
